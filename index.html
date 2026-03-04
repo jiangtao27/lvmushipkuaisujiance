@@ -1,0 +1,879 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>微课质检 v9.7 (Bug修复版)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/@tensorflow/tfjs@3.18.0/dist/tf.min.js"></script>
+    <script src="https://unpkg.com/@tensorflow-models/blazeface@0.0.7/dist/blazeface.min.js"></script>
+
+    <style>
+        .loader { border: 2px solid #374151; border-top: 2px solid #3b82f6; border-radius: 50%; width: 16px; height: 16px; animation: spin 1s linear infinite; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        
+        .metric-box { background: #1f2937; border: 1px solid #374151; border-radius: 8px; padding: 10px; text-align: center; }
+        .metric-title { font-size: 10px; color: #9ca3af; text-transform: uppercase; margin-bottom: 2px; }
+        .metric-val { font-size: 16px; font-weight: bold; font-family: monospace; }
+        .metric-sub { font-size: 10px; margin-top: 2px; }
+
+        .c-green { color: #34d399; }
+        .c-red { color: #f87171; }
+        .c-yellow { color: #fbbf24; }
+        .c-purple { color: #c084fc; text-shadow: 0 0 10px rgba(192, 132, 252, 0.3); }
+        .c-blue { color: #60a5fa; }
+        .c-gray { color: #6b7280; }
+        .c-orange { color: #fb923c; }
+        .c-pink { color: #f472b6; }
+        
+        .stat-card { background: #1f2937; border: 1px solid #374151; border-radius: 12px; padding: 16px; transition: all 0.3s; }
+        .stat-card:hover { transform: translateY(-2px); border-color: #4b5563; }
+        .report-item { border-left: 3px solid transparent; padding-left: 12px; margin-bottom: 8px; }
+        .report-pass { border-left-color: #34d399; }
+        .report-fail { border-left-color: #f87171; }
+        .report-warn { border-left-color: #fbbf24; }
+        
+        .delete-btn { opacity: 0; transition: opacity 0.2s; }
+        .task-card:hover .delete-btn { opacity: 1; }
+        .delete-btn:disabled { opacity: 0.3 !important; cursor: not-allowed; }
+        
+        .sticky-stats {
+            position: sticky;
+            top: 64px;
+            z-index: 40;
+        }
+        
+        .play-overlay {
+            opacity: 0;
+            transition: opacity 0.3s;
+            background: rgba(0,0,0,0.7);
+        }
+        .video-container:hover .play-overlay {
+            opacity: 1;
+        }
+        .video-container {
+            cursor: pointer;
+        }
+        
+        .face-marker {
+            position: absolute;
+            border: 2px solid #34d399;
+            background: rgba(52, 211, 153, 0.1);
+            pointer-events: none;
+        }
+        .face-marker.low-confidence {
+            border-color: #fbbf24;
+            background: rgba(251, 191, 36, 0.1);
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-gray-100 min-h-screen font-sans flex flex-col">
+
+    <header class="bg-gray-800 border-b border-gray-700 p-4 sticky top-0 z-50">
+        <div class="max-w-7xl mx-auto flex justify-between items-center">
+            <div class="flex items-center gap-4">
+                <h1 class="text-xl font-bold text-white">🎥 质检 v9.7 <span class="text-xs bg-blue-600 text-white px-2 py-0.5 rounded ml-2">Bug修复版</span></h1>
+                <div id="modelStatus" class="text-xs text-yellow-500 flex items-center gap-1"><div class="loader"></div> AI 加载中...</div>
+            </div>
+            <div class="flex gap-2">
+                <button onclick="resetAll()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-1 rounded text-sm transition flex items-center gap-1">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
+                    清空重置
+                </button>
+                <input type="password" id="apiKey" placeholder="Kimi API Key (选填)" class="bg-gray-900 border border-gray-600 rounded px-3 py-1 text-sm w-64">
+            </div>
+        </div>
+    </header>
+
+    <div id="global-progress-container" class="sticky top-[64px] z-40 w-full bg-gray-800 h-1.5 hidden">
+        <div id="global-progress-bar" class="h-full bg-blue-500 transition-all duration-500 relative" style="width: 0%">
+            <div class="absolute right-0 top-0 bottom-0 w-2 bg-white/30 animate-pulse"></div>
+        </div>
+    </div>
+
+    <div class="sticky-stats bg-gray-900/95 backdrop-blur border-b border-gray-800">
+        <div class="max-w-7xl mx-auto w-full p-6 pb-4">
+            <div class="grid grid-cols-2 md:grid-cols-7 gap-4">
+                <div class="stat-card">
+                    <div class="text-xs text-gray-400 mb-1">检测进度</div>
+                    <div class="text-2xl font-bold text-white" id="stat-progress">0/0</div>
+                </div>
+                <div class="stat-card border-purple-900/50 bg-purple-900/10">
+                    <div class="text-xs text-purple-400 mb-1">总时长</div>
+                    <div class="text-2xl font-bold text-purple-400" id="stat-duration">0:00</div>
+                </div>
+                <div class="stat-card border-green-900/50 bg-green-900/10">
+                    <div class="text-xs text-green-400 mb-1">合格</div>
+                    <div class="text-2xl font-bold text-green-400" id="stat-pass">0</div>
+                </div>
+                <div class="stat-card border-red-900/50 bg-red-900/10">
+                    <div class="text-xs text-red-400 mb-1">不合格</div>
+                    <div class="text-2xl font-bold text-red-400" id="stat-fail">0</div>
+                </div>
+                <div class="stat-card border-yellow-900/50 bg-yellow-900/10">
+                    <div class="text-xs text-yellow-400 mb-1">警告</div>
+                    <div class="text-2xl font-bold text-yellow-400" id="stat-warn">0</div>
+                </div>
+                <div class="stat-card border-pink-900/50 bg-pink-900/10">
+                    <div class="text-xs text-pink-400 mb-1">曝光问题</div>
+                    <div class="text-2xl font-bold text-pink-400" id="stat-exposure">0</div>
+                </div>
+                <div class="stat-card border-blue-900/50 bg-blue-900/10">
+                    <div class="text-xs text-blue-400 mb-1">通过率</div>
+                    <div class="text-2xl font-bold text-blue-400" id="stat-rate">0%</div>
+                </div>
+            </div>
+
+            <div id="report-section" class="hidden mt-4 bg-gray-800 rounded-xl border border-gray-700 overflow-hidden">
+                <div class="p-4 border-b border-gray-700 bg-gray-800/50 flex justify-between items-center">
+                    <h3 class="font-bold text-white">📋 检测报告</h3>
+                    <button onclick="copyReport()" class="text-xs bg-gray-700 hover:bg-gray-600 px-3 py-1 rounded transition">复制报告</button>
+                </div>
+                <div class="p-4 max-h-48 overflow-y-auto" id="report-content"></div>
+            </div>
+        </div>
+    </div>
+
+    <main class="flex-grow px-6 pb-6 max-w-7xl mx-auto w-full space-y-6 pt-4">
+        <div class="bg-gray-800 rounded-xl border-2 border-dashed border-gray-600 p-10 text-center hover:border-blue-500 transition cursor-pointer relative group">
+            <input type="file" id="videoInput" accept="video/*" multiple class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10">
+            <div class="group-hover:scale-105 transition transform duration-200">
+                <div class="text-5xl mb-3">📊</div>
+                <h3 class="text-lg font-medium text-white">拖入视频</h3>
+                <p class="text-sm text-gray-500 mt-2">增强人脸检测：支持侧脸、低头、逆光等复杂场景<br>1080P>7 清晰即通过</p>
+            </div>
+        </div>
+        <div id="taskList" class="space-y-4"></div>
+    </main>
+
+    <div id="completion-modal" class="fixed inset-0 bg-black/80 flex items-center justify-center z-[60] hidden backdrop-blur-sm">
+        <div class="bg-gray-800 border border-gray-700 rounded-2xl p-8 max-w-md w-full mx-4 text-center transform scale-95 opacity-0 transition-all duration-300 shadow-2xl" id="modal-content">
+            <div class="w-20 h-20 bg-green-500/20 rounded-full flex items-center justify-center mx-auto mb-4">
+                <svg class="w-10 h-10 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
+            </div>
+            <h2 class="text-2xl font-bold text-white mb-2">检测完毕</h2>
+            <div class="grid grid-cols-3 gap-4 mb-6 text-sm">
+                <div class="bg-gray-900 p-3 rounded-lg border border-gray-700">
+                    <div class="text-green-400 font-bold text-xl" id="modal-pass">0</div>
+                    <div class="text-gray-500 text-xs mt-1">合格</div>
+                </div>
+                <div class="bg-gray-900 p-3 rounded-lg border border-gray-700">
+                    <div class="text-red-400 font-bold text-xl" id="modal-fail">0</div>
+                    <div class="text-gray-500 text-xs mt-1">不合格</div>
+                </div>
+                <div class="bg-gray-900 p-3 rounded-lg border border-gray-700">
+                    <div class="text-yellow-400 font-bold text-xl" id="modal-warn">0</div>
+                    <div class="text-gray-500 text-xs mt-1">警告</div>
+                </div>
+            </div>
+            <button onclick="closeModal()" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2.5 rounded-lg transition w-full font-medium">确定</button>
+        </div>
+    </div>
+
+    <div id="video-modal" class="fixed inset-0 bg-black/90 flex items-center justify-center z-[70] hidden backdrop-blur-sm" onclick="closeVideoModal(event)">
+        <div class="relative w-full max-w-5xl mx-4" onclick="event.stopPropagation()">
+            <button onclick="closeVideoModal()" class="absolute -top-10 right-0 text-white hover:text-gray-300 transition flex items-center gap-1 bg-gray-800/50 px-3 py-1 rounded-full">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                关闭
+            </button>
+            <video id="modal-video-player" class="w-full rounded-lg shadow-2xl bg-black" controls autoplay></video>
+        </div>
+    </div>
+
+    <script>
+        const STD = { sharpness: 25.0, noise: -45, snr: 30 };
+        let faceModel = null;
+        const taskQueue = [];
+        let isProcessing = false;
+        let processingTaskId = null;
+        const results = new Map();
+        let fileMap = new Map();
+        
+        const stats = { total: 0, pass: 0, fail: 0, warn: 0, exposure: 0, totalDuration: 0 };
+        let completedTasks = 0;
+        let hasShownCompletionModal = false;
+        
+        const videoInput = document.getElementById('videoInput');
+        const taskList = document.getElementById('taskList');
+        const apiKeyInput = document.getElementById('apiKey');
+        const modelStatus = document.getElementById('modelStatus');
+
+        const canvasPool = {
+            detect: document.createElement('canvas'),
+            small: document.createElement('canvas'),
+            temp: document.createElement('canvas')
+        };
+        canvasPool.detect.width = 1920;
+        canvasPool.detect.height = 1080;
+
+        async function loadModel() {
+            try {
+                faceModel = await blazeface.load();
+                modelStatus.innerHTML = '<span class="text-green-400 font-bold">✔ AI 就绪</span>';
+            } catch (e) {
+                modelStatus.innerHTML = '<span class="text-red-500">AI 加载失败</span>';
+            }
+        }
+        loadModel();
+
+        function updateGlobalProgress() {
+            const container = document.getElementById('global-progress-container');
+            const bar = document.getElementById('global-progress-bar');
+            if (stats.total === 0) { container.classList.add('hidden'); return; }
+            container.classList.remove('hidden');
+            const pct = (completedTasks / stats.total) * 100;
+            bar.style.width = pct + '%';
+            bar.classList.toggle('bg-green-500', pct >= 100);
+            bar.classList.toggle('bg-blue-500', pct < 100);
+        }
+
+        function checkCompletion() {
+            if (stats.total > 0 && completedTasks === stats.total && !hasShownCompletionModal) {
+                hasShownCompletionModal = true;
+                document.getElementById('modal-pass').innerText = stats.pass;
+                document.getElementById('modal-fail').innerText = stats.fail;
+                document.getElementById('modal-warn').innerText = stats.warn;
+                const modal = document.getElementById('completion-modal');
+                const content = document.getElementById('modal-content');
+                modal.classList.remove('hidden');
+                setTimeout(() => {
+                    content.classList.remove('scale-95', 'opacity-0');
+                    content.classList.add('scale-100', 'opacity-100');
+                }, 10);
+            }
+        }
+
+        function closeModal() {
+            const modal = document.getElementById('completion-modal');
+            const content = document.getElementById('modal-content');
+            content.classList.remove('scale-100', 'opacity-100');
+            content.classList.add('scale-95', 'opacity-0');
+            setTimeout(() => modal.classList.add('hidden'), 300);
+        }
+
+        function playVideo(file) {
+            const modal = document.getElementById('video-modal');
+            const player = document.getElementById('modal-video-player');
+            const url = URL.createObjectURL(file);
+            player.src = url;
+            modal.classList.remove('hidden');
+            modal.dataset.currentUrl = url;
+        }
+
+        function closeVideoModal(event) {
+            if (event && event.target !== event.currentTarget) return;
+            const modal = document.getElementById('video-modal');
+            const player = document.getElementById('modal-video-player');
+            player.pause();
+            player.src = '';
+            if (modal.dataset.currentUrl) {
+                URL.revokeObjectURL(modal.dataset.currentUrl);
+                delete modal.dataset.currentUrl;
+            }
+            modal.classList.add('hidden');
+        }
+
+        function recalculateStats() {
+            stats.total = results.size + taskQueue.length + (isProcessing ? 1 : 0);
+            stats.pass = stats.fail = stats.warn = stats.exposure = stats.totalDuration = 0;
+            
+            results.forEach((data) => {
+                if (data.duration && isFinite(data.duration)) stats.totalDuration += data.duration;
+                if (data.exposure === 'over' || data.exposure === 'under') stats.exposure++;
+                if (data.status === 'pass') stats.pass++;
+                else if (data.status === 'fail') stats.fail++;
+                else if (data.status === 'warn') stats.warn++;
+                else if (data.status === 'error') stats.fail++;
+            });
+            
+            completedTasks = results.size;
+            updateStats();
+            updateGlobalProgress();
+            if (completedTasks < stats.total) hasShownCompletionModal = false;
+        }
+
+        function resetAll() {
+            if (stats.total > 0 && !confirm('确定要清空所有任务吗？')) return;
+            taskQueue.length = 0;
+            taskList.innerHTML = '';
+            results.clear();
+            fileMap.clear();
+            Object.keys(stats).forEach(k => stats[k] = 0);
+            completedTasks = 0;
+            hasShownCompletionModal = false;
+            document.getElementById('report-section').classList.add('hidden');
+            document.getElementById('report-content').innerHTML = '';
+            updateStats();
+            updateGlobalProgress();
+            isProcessing = false;
+            processingTaskId = null;
+        }
+
+        function removeTask(id) {
+            if (id === processingTaskId) { alert('检测进行中，请稍后再删'); return; }
+            const card = document.getElementById(id);
+            if (!card) return;
+            if (results.has(id)) { results.delete(id); recalculateStats(); }
+            else {
+                const idx = taskQueue.findIndex(t => t.id === id);
+                if (idx > -1) { taskQueue.splice(idx, 1); recalculateStats(); }
+            }
+            card.remove();
+            const reportItem = document.querySelector(`#report-content [data-task-id="${id}"]`);
+            if (reportItem) reportItem.remove();
+            if (stats.total === 0) document.getElementById('report-section').classList.add('hidden');
+        }
+
+        videoInput.addEventListener('change', (e) => {
+            const files = Array.from(e.target.files);
+            files.forEach(file => {
+                const id = 'task-' + Math.random().toString(36).substr(2, 9);
+                fileMap.set(id, file);
+                createTaskCard(id, file);
+                taskQueue.push({ id, file });
+            });
+            recalculateStats();
+            processQueue();
+        });
+
+        function createTaskCard(id, file) {
+            const div = document.createElement('div');
+            div.id = id;
+            div.className = "task-card bg-gray-800 rounded-lg border border-gray-700 overflow-hidden shadow-lg relative";
+            div.innerHTML = `
+                <button onclick="event.stopPropagation(); removeTask('${id}')" class="delete-btn absolute top-2 right-2 z-20 bg-red-600 hover:bg-red-700 text-white w-6 h-6 rounded-full flex items-center justify-center text-xs shadow-lg transition" title="删除">×</button>
+                <div class="flex flex-col md:flex-row">
+                    <div class="w-full md:w-72 bg-black relative flex-shrink-0 h-56 md:h-auto flex items-center justify-center overflow-hidden video-container" onclick="playVideo(fileMap.get('${id}'))">
+                        <canvas id="canvas-${id}" class="w-full h-full object-contain opacity-30 pointer-events-none"></canvas>
+                        <div class="play-overlay absolute inset-0 flex items-center justify-center pointer-events-none">
+                            <div class="w-16 h-16 bg-white/20 rounded-full flex items-center justify-center backdrop-blur-sm border border-white/30">
+                                <svg class="w-8 h-8 text-white ml-1" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+                            </div>
+                        </div>
+                        <div class="absolute top-2 left-2 bg-gray-800/90 px-2 py-1 rounded text-xs text-white font-mono border border-gray-600" id="res-${id}">
+                            <span class="loader w-3 h-3 border-2"></span>
+                        </div>
+                        <div class="absolute bottom-2 right-2 bg-black/70 px-2 py-1 rounded text-xs text-gray-300 hidden" id="face-count-${id}">检测中...</div>
+                    </div>
+                    <div class="flex-grow p-4 flex flex-col justify-between">
+                        <div class="flex justify-between items-start mb-4 pr-8">
+                            <div>
+                                <h4 class="font-bold text-white text-lg truncate max-w-md">${file.name}</h4>
+                                <div class="text-xs text-gray-400 mt-1 flex gap-2">
+                                    <span class="status-text">排队中...</span>
+                                    <span class="text-gray-600">|</span>
+                                    <span class="duration-text text-gray-500">--:--</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-2 md:grid-cols-5 gap-4">
+                            <div class="metric-box" id="box-focus-${id}"><div class="metric-title">人像锐度</div><div class="metric-val text-gray-500">--</div><div class="metric-sub text-gray-500">--</div></div>
+                            <div class="metric-box" id="box-peak-${id}"><div class="metric-title">峰值</div><div class="metric-val text-gray-500">--</div><div class="metric-sub text-gray-500">--</div></div>
+                            <div class="metric-box" id="box-noise-${id}"><div class="metric-title">底噪</div><div class="metric-val text-gray-500">--</div><div class="metric-sub text-gray-500">--</div></div>
+                            <div class="metric-box" id="box-exposure-${id}"><div class="metric-title">人物曝光</div><div class="metric-val text-gray-500">--</div><div class="metric-sub text-gray-500">--</div></div>
+                            <div class="metric-box border-blue-900 bg-blue-900/20" id="box-result-${id}"><div class="metric-title text-blue-300">结论</div><div class="metric-val text-blue-400 text-sm mt-1">--</div></div>
+                        </div>
+                        <div class="mt-4 h-1 bg-gray-700 rounded-full overflow-hidden"><div class="progress-bar bg-blue-500 h-full w-0 transition-all duration-300"></div></div>
+                    </div>
+                </div>
+                <div class="p-4 bg-gray-900 text-sm text-gray-300 border-t border-gray-700 hidden" id="kimi-${id}"></div>
+            `;
+            taskList.prepend(div);
+        }
+
+        async function processQueue() {
+            if (isProcessing || taskQueue.length === 0) return;
+            isProcessing = true;
+            const task = taskQueue.shift();
+            processingTaskId = task.id;
+            const card = document.getElementById(task.id);
+            const deleteBtn = card.querySelector('.delete-btn');
+            if (deleteBtn) deleteBtn.disabled = true;
+            
+            try {
+                updateStatus(card, '初始化...', 5);
+                const metrics = await analyzeVideoSafe(task.file, task.id, (pct) => updateStatus(card, `分析中 ${Math.floor(pct)}%`, pct));
+                
+                card.querySelector('.duration-text').innerText = formatDuration(metrics.duration);
+                card.querySelector('.duration-text').classList.remove('text-gray-500');
+                card.querySelector('.duration-text').classList.add('text-blue-400');
+                
+                renderResults(task.id, metrics);
+                
+                const s = parseFloat(metrics.sharpness);
+                const is4K = metrics.is4K;
+                const sharpThreshold = is4K ? 6 : 7;
+                
+                let status = 'pass';
+                if (!metrics.hasFace && !metrics.isFallback) status = 'fail';
+                else if (s < 4.0) status = 'fail';
+                else if (s < sharpThreshold) status = 'warn';
+                
+                if (metrics.peak < -30) status = 'fail';
+                if (metrics.snr < 20) status = 'fail';
+                if ((metrics.exposure === 'over' || metrics.exposure === 'under') && status === 'pass') status = 'warn';
+                
+                // 关键修复：在 recalculateStats 之前，先将 isProcessing 设为 false
+                // 否则任务会被重复计算（既在 results 里，又通过 +1 计算）
+                isProcessing = false;
+                processingTaskId = null;
+                
+                results.set(task.id, { ...metrics, status, filename: task.file.name });
+                recalculateStats();
+                
+                const finalIssues = [];
+                if (!metrics.hasFace && !metrics.isFallback) finalIssues.push('未检测到人物');
+                else if (s < 4.0) finalIssues.push(metrics.faceConfidence === 'low' ? '人像区域虚焦' : (metrics.isFallback ? '上半身虚焦' : '人脸虚焦'));
+                else if (s < sharpThreshold) finalIssues.push(metrics.faceConfidence === 'low' ? '人像区域轻微虚焦' : (metrics.isFallback ? '上半身轻微虚焦' : '人脸轻微虚焦'));
+                
+                if (metrics.peak < -30) finalIssues.push('音量过小');
+                if (metrics.snr < 20) finalIssues.push('噪音过大');
+                if (metrics.exposure === 'over') finalIssues.push('人物过曝');
+                if (metrics.exposure === 'under') finalIssues.push('人物欠曝');
+                
+                const msg = finalIssues.length > 0 ? finalIssues.join('、') : ('全部指标合格' + (is4K ? ' (4K)' : ''));
+                addReportItem(task.id, task.file.name, status === 'pass' ? 'pass' : (status === 'fail' ? 'fail' : 'warn'), msg, formatDuration(metrics.duration));
+                
+                updateStatus(card, metrics.hasFace ? '完成' : (metrics.isFallback ? '完成(上半身)' : '完成(未检测到人物)'), 100);
+                
+                if (apiKeyInput.value && (metrics.hasFace || metrics.isFallback)) callKimi(task.id, metrics);
+                checkCompletion();
+                
+            } catch (err) {
+                console.error(err);
+                updateStatus(card, '❌ 失败', 0);
+                
+                // 错误时同样需要重置状态
+                isProcessing = false;
+                processingTaskId = null;
+                
+                results.set(task.id, { status: 'error', filename: task.file.name, duration: 0, exposure: 'normal' });
+                recalculateStats();
+                addReportItem(task.id, task.file.name, 'error', err.message, '--');
+                checkCompletion();
+            } finally {
+                // 注意：状态已在上面重置，这里不再重置 isProcessing，只处理 UI
+                if (deleteBtn) deleteBtn.disabled = false;
+                setTimeout(processQueue, 100);
+            }
+        }
+
+        function updateStatus(card, text, pct) {
+            card.querySelector('.status-text').innerText = text;
+            card.querySelector('.progress-bar').style.width = pct + '%';
+        }
+
+        function formatDuration(seconds) {
+            if (!seconds || !isFinite(seconds)) return '--:--';
+            const mins = Math.floor(seconds / 60);
+            const secs = Math.floor(seconds % 60);
+            const hours = Math.floor(mins / 60);
+            if (hours > 0) return `${hours}:${String(mins % 60).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+            return `${mins}:${String(secs).padStart(2, '0')}`;
+        }
+
+        function updateStats() {
+            document.getElementById('stat-progress').innerText = `${completedTasks}/${stats.total}`;
+            document.getElementById('stat-pass').innerText = stats.pass;
+            document.getElementById('stat-fail').innerText = stats.fail;
+            document.getElementById('stat-warn').innerText = stats.warn;
+            document.getElementById('stat-exposure').innerText = stats.exposure;
+            document.getElementById('stat-duration').innerText = formatDuration(stats.totalDuration);
+            document.getElementById('stat-rate').innerText = stats.total > 0 ? Math.round((stats.pass / stats.total) * 100) + '%' : '0%';
+            if (stats.total > 0) document.getElementById('report-section').classList.remove('hidden');
+        }
+
+        function addReportItem(id, filename, type, message, duration) {
+            const container = document.getElementById('report-content');
+            const div = document.createElement('div');
+            div.className = `report-item report-${type} text-sm mb-2`;
+            div.setAttribute('data-task-id', id);
+            const icons = { pass: '✓', fail: '✗', warn: '⚠', error: '✗' };
+            const colors = { pass: 'text-green-400', fail: 'text-red-400', warn: 'text-yellow-400', error: 'text-gray-400' };
+            div.innerHTML = `<span class="${colors[type]} font-bold mr-2">${icons[type]}</span><span class="text-gray-300">${filename}</span><span class="text-gray-600 mx-2">[${duration}]</span><span class="${colors[type]}">${message}</span>`;
+            container.insertBefore(div, container.firstChild);
+        }
+
+        function copyReport() {
+            const items = Array.from(document.querySelectorAll('.report-item')).map(item => item.innerText).join('\n');
+            navigator.clipboard.writeText(`质检报告\n${items}`).then(() => alert('已复制'));
+        }
+
+        function calculateLaplacianVariance(imageData, width, height) {
+            const data = imageData.data;
+            const gray = new Float32Array(width * height);
+            for (let i = 0, j = 0; i < data.length; i += 4, j++) {
+                gray[j] = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+            }
+            let sum = 0, sumSq = 0;
+            for (let y = 1; y < height - 1; y++) {
+                const row = y * width;
+                for (let x = 1; x < width - 1; x++) {
+                    const idx = row + x;
+                    const laplacian = Math.abs(gray[idx - width] + gray[idx + width] + gray[idx - 1] + gray[idx + 1] - 4 * gray[idx]);
+                    sum += laplacian;
+                    sumSq += laplacian * laplacian;
+                }
+            }
+            const count = (width - 2) * (height - 2);
+            if (count === 0) return 0;
+            const mean = sum / count;
+            return Math.sqrt((sumSq / count) - (mean * mean));
+        }
+
+        function calculateExposure(imageData) {
+            const data = imageData.data;
+            let totalBrightness = 0, count = 0;
+            for (let i = 0; i < data.length; i += 16) {
+                totalBrightness += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+                count++;
+            }
+            const avg = count > 0 ? totalBrightness / count : 128;
+            if (avg > 200) return { status: 'over', value: avg.toFixed(0) };
+            if (avg < 50) return { status: 'under', value: avg.toFixed(0) };
+            return { status: 'normal', value: avg.toFixed(0) };
+        }
+
+        async function detectFacesEnhanced(video, ctx, vw, vh, is4K) {
+            const faces = [];
+            let detectionMethod = 'standard';
+            
+            try {
+                const preds = await faceModel.estimateFaces(video, false, false);
+                if (preds.length > 0) faces.push(...preds.map(p => ({ ...p, scale: 1.0, confidence: 'high' })));
+            } catch(e) {}
+
+            if (faces.length === 0) {
+                const scales = [0.8, 1.2];
+                for (const scale of scales) {
+                    if (faces.length > 0) break;
+                    const sw = Math.floor(vw * scale);
+                    const sh = Math.floor(vh * scale);
+                    canvasPool.small.width = sw;
+                    canvasPool.small.height = sh;
+                    const smallCtx = canvasPool.small.getContext('2d');
+                    smallCtx.drawImage(video, 0, 0, sw, sh);
+                    
+                    try {
+                        const preds = await faceModel.estimateFaces(canvasPool.small, false, false);
+                        if (preds.length > 0) {
+                            preds.forEach(p => {
+                                faces.push({
+                                    topLeft: [p.topLeft[0] / scale, p.topLeft[1] / scale],
+                                    bottomRight: [p.bottomRight[0] / scale, p.bottomRight[1] / scale],
+                                    scale: scale,
+                                    confidence: 'medium'
+                                });
+                            });
+                            detectionMethod = `rescale(${scale})`;
+                        }
+                    } catch(e) {}
+                }
+            }
+
+            if (faces.length === 0 && is4K) {
+                const cropX = (vw - 1920) / 2;
+                const cropY = (vh - 1080) * 0.15;
+                const detectCtx = canvasPool.detect.getContext('2d');
+                detectCtx.drawImage(video, cropX, cropY, 1920, 1080, 0, 0, 1920, 1080);
+                try {
+                    const preds = await faceModel.estimateFaces(canvasPool.detect, false, false);
+                    if (preds.length > 0) {
+                        preds.forEach(p => {
+                            faces.push({
+                                topLeft: [cropX + p.topLeft[0], cropY + p.topLeft[1]],
+                                bottomRight: [cropX + p.bottomRight[0], cropY + p.bottomRight[1]],
+                                confidence: 'high'
+                            });
+                        });
+                        detectionMethod = '4K-center-crop';
+                    }
+                } catch(e) {}
+            }
+
+            return { faces, detectionMethod };
+        }
+
+        async function analyzeVideoSafe(file, id, onProgress) {
+            return new Promise((resolve, reject) => {
+                const video = document.createElement('video');
+                video.crossOrigin = "anonymous";
+                video.muted = false;
+                video.playsInline = true;
+                video.preload = "auto";
+                const url = URL.createObjectURL(file);
+                video.src = url;
+
+                const watchdog = setTimeout(() => { cleanup(); reject(new Error("解码超时")); }, 10000);
+
+                function cleanup() {
+                    clearTimeout(watchdog);
+                    video.pause();
+                    video.removeAttribute('src');
+                    video.load();
+                    URL.revokeObjectURL(url);
+                }
+
+                video.onerror = () => { cleanup(); reject(new Error("解码错误")); };
+
+                video.onloadedmetadata = async () => {
+                    try {
+                        const duration = video.duration;
+                        const vw = video.videoWidth;
+                        const vh = video.videoHeight;
+                        const is4K = vw > 3000;
+                        
+                        const resTag = document.getElementById(`res-${id}`);
+                        resTag.innerText = is4K ? `4K (${vw}x${vh})` : `${vw}x${vh}`;
+                        if (is4K) resTag.className = "absolute top-2 left-2 bg-purple-900/90 px-2 py-1 rounded text-xs text-purple-200 font-bold border border-purple-500";
+
+                        const canvas = document.getElementById(`canvas-${id}`);
+                        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                        canvas.width = vw; 
+                        canvas.height = vh;
+
+                        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                        const source = audioCtx.createMediaElementSource(video);
+                        const analyser = audioCtx.createAnalyser();
+                        analyser.fftSize = 2048;
+                        source.connect(analyser);
+
+                        const points = [0.2, 0.5, 0.8];
+                        let faceSharpnessSum = 0, faceDetectedCount = 0, totalFacesDetected = 0;
+                        let fallbackCount = 0, allDbSamples = [];
+                        let exposureSum = 0, exposureCount = 0;
+                        let hasOverExposure = false, hasUnderExposure = false;
+                        let faceConfidence = 'none';
+
+                        for (let i = 0; i < points.length; i++) {
+                            onProgress((i / points.length) * 100);
+                            video.currentTime = points[i] * duration;
+                            await new Promise(r => { video.onseeked = r; });
+                            await video.play();
+                            
+                            for (let s = 0; s < 16; s++) {
+                                const pcm = new Float32Array(analyser.fftSize);
+                                analyser.getFloatTimeDomainData(pcm);
+                                let sum = 0; 
+                                for(let v of pcm) sum += v*v;
+                                const db = 20 * Math.log10(Math.sqrt(sum/pcm.length) || 1e-9);
+                                if (db > -100) allDbSamples.push(db);
+                                await new Promise(r => setTimeout(r, 50));
+                            }
+                            video.pause();
+
+                            ctx.drawImage(video, 0, 0, vw, vh);
+                            
+                            const { faces, detectionMethod } = await detectFacesEnhanced(video, ctx, vw, vh, is4K);
+                            totalFacesDetected += faces.length;
+                            
+                            if (faces.length > 0) {
+                                let mainFace = faces[0];
+                                let maxArea = 0;
+                                faces.forEach(f => {
+                                    const area = (f.bottomRight[0] - f.topLeft[0]) * (f.bottomRight[1] - f.topLeft[1]);
+                                    if (area > maxArea) { maxArea = area; mainFace = f; }
+                                });
+                                
+                                faceConfidence = mainFace.confidence || 'medium';
+                                
+                                const fx = Math.floor(mainFace.topLeft[0]);
+                                const fy = Math.floor(mainFace.topLeft[1]);
+                                const fw = Math.ceil(mainFace.bottomRight[0] - mainFace.topLeft[0]);
+                                const fh = Math.ceil(mainFace.bottomRight[1] - mainFace.topLeft[1]);
+                                
+                                if (i === points.length - 1) {
+                                    const color = faceConfidence === 'high' ? '#34d399' : '#fbbf24';
+                                    ctx.strokeStyle = color;
+                                    ctx.lineWidth = Math.max(3, Math.min(fw, fh) / 50);
+                                    ctx.strokeRect(fx, fy, fw, fh);
+                                    ctx.fillStyle = color;
+                                    ctx.font = "bold 14px sans-serif";
+                                    ctx.fillText(faceConfidence === 'high' ? "人脸区域" : "人像区域(侧脸/远景)", fx, fy - 8);
+                                }
+                                
+                                if (fw > 20 && fh > 20) {
+                                    const faceData = ctx.getImageData(fx, fy, fw, fh);
+                                    const sharpness = calculateLaplacianVariance(faceData, fw, fh);
+                                    faceSharpnessSum += sharpness;
+                                    faceDetectedCount++;
+                                    
+                                    const exposure = calculateExposure(faceData);
+                                    exposureSum += parseFloat(exposure.value);
+                                    exposureCount++;
+                                    if (exposure.status === 'over') hasOverExposure = true;
+                                    if (exposure.status === 'under') hasUnderExposure = true;
+                                }
+                            } else {
+                                const cx = Math.floor(vw * 0.25);
+                                const cy = Math.floor(vh * 0.10);
+                                const cw = Math.floor(vw * 0.5);
+                                const ch = Math.floor(vh * 0.40);
+                                
+                                if (cw > 50 && ch > 50) {
+                                    const centerData = ctx.getImageData(cx, cy, cw, ch);
+                                    const sharpness = calculateLaplacianVariance(centerData, cw, ch);
+                                    faceSharpnessSum += sharpness;
+                                    fallbackCount++;
+                                    
+                                    const exposure = calculateExposure(centerData);
+                                    exposureSum += parseFloat(exposure.value);
+                                    exposureCount++;
+                                    if (exposure.status === 'over') hasOverExposure = true;
+                                    if (exposure.status === 'under') hasUnderExposure = true;
+                                    
+                                    if (i === points.length - 1) {
+                                        ctx.strokeStyle = "#fbbf24"; 
+                                        ctx.lineWidth = 3;
+                                        ctx.setLineDash([8, 4]);
+                                        ctx.strokeRect(cx, cy, cw, ch);
+                                        ctx.setLineDash([]);
+                                        ctx.fillStyle = "#fbbf24";
+                                        ctx.font = "bold 14px sans-serif";
+                                        ctx.fillText("上半身区域(未见脸)", cx, cy - 8);
+                                    }
+                                }
+                            }
+                        }
+
+                        audioCtx.close();
+                        cleanup();
+
+                        const faceCountEl = document.getElementById(`face-count-${id}`);
+                        faceCountEl.classList.remove('hidden');
+                        const avgFacePerFrame = Math.round(totalFacesDetected/points.length);
+                        if (avgFacePerFrame > 0) {
+                            faceCountEl.innerText = faceConfidence === 'high' ? `人脸检测 ×${avgFacePerFrame}` : `人像检测 ×${avgFacePerFrame}`;
+                            faceCountEl.style.color = faceConfidence === 'high' ? "#34d399" : "#fbbf24";
+                        } else if (fallbackCount > 0) {
+                            faceCountEl.innerText = "上半身检测(未见脸)";
+                            faceCountEl.style.color = "#fbbf24";
+                        } else {
+                            faceCountEl.innerText = "未检测到人物";
+                            faceCountEl.style.color = "#6b7280";
+                        }
+
+                        allDbSamples.sort((a, b) => a - b);
+                        const peakCount = Math.max(1, Math.floor(allDbSamples.length * 0.05));
+                        const noiseCount = Math.max(1, Math.floor(allDbSamples.length * 0.1));
+                        let peakSum = 0, noiseSum = 0;
+                        for(let k=0; k<peakCount; k++) peakSum += allDbSamples[allDbSamples.length - 1 - k] || -100;
+                        for(let k=0; k<noiseCount; k++) noiseSum += allDbSamples[k] || -100;
+
+                        const totalSamples = faceDetectedCount + fallbackCount;
+                        const avgSharpness = totalSamples > 0 ? (faceSharpnessSum / totalSamples) : 0;
+                        
+                        resolve({
+                            sharpness: avgSharpness.toFixed(1),
+                            peak: (peakSum / peakCount).toFixed(1),
+                            noise: (noiseSum / noiseCount).toFixed(1),
+                            snr: ((peakSum / peakCount) - (noiseSum / noiseCount)).toFixed(1),
+                            hasFace: faceDetectedCount > 0,
+                            faceConfidence: faceConfidence,
+                            isFallback: faceDetectedCount === 0 && fallbackCount > 0,
+                            faceCount: avgFacePerFrame,
+                            res: `${vw}x${vh}`,
+                            is4K: is4K,
+                            duration: duration,
+                            exposure: hasOverExposure ? 'over' : (hasUnderExposure ? 'under' : 'normal'),
+                            exposureValue: exposureCount > 0 ? (exposureSum / exposureCount).toFixed(0) : 0
+                        });
+                    } catch (e) { 
+                        cleanup(); 
+                        reject(e); 
+                    }
+                };
+            });
+        }
+
+        function renderResults(id, m) {
+            const setBox = (type, val, sub, color) => {
+                const el = document.getElementById(`box-${type}-${id}`);
+                el.querySelector('.metric-val').innerText = val;
+                el.querySelector('.metric-val').className = `metric-val ${color}`;
+                el.querySelector('.metric-sub').innerText = sub;
+            };
+
+            const s = parseFloat(m.sharpness);
+            const is4K = m.is4K;
+            const sharpThreshold = is4K ? 6 : 7;
+            
+            let focusText = '', focusColor = 'c-gray';
+            
+            if (!m.hasFace && !m.isFallback) {
+                focusText = '未检测到人物';
+                focusColor = 'c-gray';
+            } else if (m.hasFace) {
+                const faceType = m.faceConfidence === 'high' ? '人脸' : '人像';
+                if (s < 4.0) { focusText = `${faceType}虚焦`; focusColor = 'c-red'; }
+                else if (s < sharpThreshold) { focusText = `${faceType}轻微虚焦`; focusColor = 'c-yellow'; }
+                else if (s < sharpThreshold + 6) { focusText = `${faceType}清晰`; focusColor = 'c-green'; }
+                else { focusText = `${faceType}锐利`; focusColor = 'c-purple'; }
+            } else {
+                if (s < 4.0) { focusText = '上半身虚焦(未见脸)'; focusColor = 'c-red'; }
+                else if (s < sharpThreshold) { focusText = '上半身轻微虚焦'; focusColor = 'c-yellow'; }
+                else if (s < sharpThreshold + 6) { focusText = '上半身清晰'; focusColor = 'c-green'; }
+                else { focusText = '上半身锐利'; focusColor = 'c-purple'; }
+            }
+            
+            setBox('focus', s, focusText, focusColor);
+
+            if (m.peak < -30) setBox('peak', m.peak+"dB", '音量小', 'c-red');
+            else if (m.peak > -1) setBox('peak', m.peak+"dB", '爆音', 'c-red');
+            else setBox('peak', m.peak+"dB", '正常', 'c-green');
+
+            if (m.snr < 20) setBox('noise', m.noise+"dB", `SNR差(${m.snr})`, 'c-red');
+            else if (m.noise > STD.noise) setBox('noise', m.noise+"dB", '嘈杂', 'c-yellow');
+            else setBox('noise', m.noise+"dB", '纯净', 'c-green');
+
+            if (m.exposure === 'over') setBox('exposure', m.exposureValue, '过曝', 'c-pink');
+            else if (m.exposure === 'under') setBox('exposure', m.exposureValue, '欠曝', 'c-orange');
+            else setBox('exposure', m.exposureValue, '正常', 'c-green');
+
+            const resBox = document.getElementById(`box-result-${id}`);
+            let issues = [];
+            
+            if (!m.hasFace && !m.isFallback) issues.push("无人物");
+            else if (!m.hasFace && m.isFallback) issues.push("未见脸/上半身");
+            else if (s < 4.0) issues.push(m.faceConfidence === 'low' ? "人像虚焦" : "人脸虚焦");
+            else if (s < sharpThreshold) issues.push(m.faceConfidence === 'low' ? "人像稍虚" : "人脸稍虚");
+            
+            if (m.peak < -30) issues.push("无声");
+            if (m.snr < 20) issues.push("噪音");
+            if (m.exposure === 'over') issues.push("过曝");
+            if (m.exposure === 'under') issues.push("欠曝");
+            
+            if (issues.length > 0 && !m.hasFace && !m.isFallback) {
+                resBox.querySelector('.metric-val').innerHTML = `<span class="c-yellow">需检查</span>`;
+                resBox.querySelector('.metric-title').innerText = "未检测到人物";
+            } else if (issues.length > 0) {
+                resBox.querySelector('.metric-val').innerHTML = `<span class="c-red">不合格</span>`;
+                resBox.querySelector('.metric-title').innerText = issues.join("/");
+            } else {
+                const passText = m.hasFace ? (is4K ? "4K 通过" : "通过") : "上半身通过";
+                resBox.querySelector('.metric-val').innerHTML = `<span class="${is4K ? 'c-purple' : 'c-green'}">合格</span>`;
+                resBox.querySelector('.metric-title').innerText = passText;
+            }
+            
+            document.getElementById(`canvas-${id}`).classList.remove('opacity-30');
+        }
+
+        async function callKimi(id, m) {
+            const div = document.getElementById(`kimi-${id}`);
+            div.classList.remove('hidden');
+            div.innerText = "Kimi 分析中...";
+            const detectMethod = m.hasFace ? (m.faceConfidence === 'high' ? "人脸检测" : "人像检测(侧脸/远景)") : "上半身检测(未见脸)";
+            const prompt = `简评视频质量。${detectMethod}锐度${m.sharpness} (4K>6或1080P>7为清晰)。曝光:${m.exposure === 'over' ? '过曝' : (m.exposure === 'under' ? '欠曝' : '正常')}。峰值${m.peak}dB。给出是否合格的结论。`;
+            try {
+                const res = await fetch('https://api.moonshot.cn/v1/chat/completions', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKeyInput.value}` },
+                    body: JSON.stringify({ model: "moonshot-v1-8k", messages: [{role: "user", content: prompt}], temperature: 0.3 })
+                });
+                const data = await res.json();
+                div.innerHTML = "🤖 " + data.choices[0].message.content;
+            } catch (e) { div.innerText = "Kimi 连接失败"; }
+        }
+    </script>
+</body>
+</html>
